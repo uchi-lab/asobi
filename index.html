@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>あそび場</title>
+<meta name="description" content="つくって、眺めるもの。">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: #0b0d14;
+    color: #e9e4da;
+    font-family: "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", system-ui, sans-serif;
+    line-height: 1.7;
+    padding: 12vh 16px 48px;
+  }
+  main { max-width: 34rem; margin: 0 auto; }
+  h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: 0.08em; margin: 0 0 0.3rem; }
+  .lead { color: #9a958b; margin: 0 0 2.4rem; font-size: 0.95rem; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li + li { margin-top: 12px; }
+  a.card {
+    display: block;
+    padding: 18px 20px;
+    border: 1px solid #262a36;
+    border-radius: 10px;
+    background: #11141d;
+    color: inherit;
+    text-decoration: none;
+    transition: border-color 0.2s, background 0.2s;
+  }
+  a.card:hover, a.card:focus-visible { border-color: #d9772b; background: #151923; outline: none; }
+  .name { display: block; font-size: 1.1rem; font-weight: 600; }
+  .note { display: block; color: #9a958b; font-size: 0.9rem; margin-top: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>あそび場</h1>
+  <p class="lead">つくって、眺めるもの。</p>
+  <ul>
+    <li>
+      <a class="card" href="takibi/">
+        <span class="name">焚き火を眺める</span>
+        <span class="note">夜の浜で、火を見ているだけ。タップで音が出ます。</span>
+      </a>
+    </li>
+  </ul>
+</main>
+</body>
+</html>

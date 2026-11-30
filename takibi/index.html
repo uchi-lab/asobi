@@ -1,0 +1,864 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>焚き火</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #sparks { pointer-events: none; }
+  #hint {
+    position: fixed; left: 0; right: 0; bottom: max(18px, env(safe-area-inset-bottom));
+    text-align: center; color: #c9b9a3; opacity: .7;
+    font: 13px/1.6 system-ui, -apple-system, "Hiragino Sans", "Yu Gothic UI", sans-serif;
+    letter-spacing: .12em; transition: opacity 1.6s; pointer-events: none; user-select: none;
+  }
+  #hint.off { opacity: 0; }
+  #nogl { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    color: #c9b9a3; font: 14px system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="fire"></canvas>
+<canvas id="sparks"></canvas>
+<div id="hint">タップで音が出ます</div>
+<div id="nogl">このブラウザでは火を描けませんでした</div>
+
+<!-- 古い機種むけの簡単な火（流れの計算ができない時だけ使う） -->
+<script id="fs1" type="x-shader/x-fragment">
+precision highp float;
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uPop;
+float hash(vec2 p){ p = fract(p * vec2(443.897, 441.423)); p += dot(p, p + 19.19); return fract(p.x * p.y); }
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f*f*(3.0 - 2.0*f);
+  return mix(mix(hash(i), hash(i+vec2(1,0)), u.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), u.x), u.y);
+}
+float fbm(vec2 p){
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 5; i++){ v += a * noise(p); p = mat2(0.8, 0.6, -0.6, 0.8) * p * 2.03; a *= 0.5; }
+  return v;
+}
+float tongue(vec2 p, float h, float w, float seed, float t){
+  float y = p.y / h;
+  if (y < -0.1 || y > 1.3) return 0.0;
+  float sway = (noise(vec2(t*0.55 + seed*7.0, y*1.3)) - 0.5) * 0.40 * h * y;
+  float x = (p.x - sway) / w;
+  vec2 q = vec2(x*1.7, p.y*1.6 - t*1.9) + seed*13.7;
+  float warp = fbm(q*0.8 + vec2(seed, t*0.3));
+  float n = fbm(q + vec2((warp - 0.5)*1.8, 0.0));
+  float prof = pow(max(1.0 - y/1.15, 0.0), 0.6);
+  float wid = (prof + 0.08) * (0.72 + 0.56*warp);
+  float env = 1.0 - smoothstep(0.0, 1.0, abs(x)/wid);
+  float near = 1.0 - smoothstep(0.9, 1.5, abs(x)/wid);
+  float d = env*0.92 + (n - 0.5)*(0.55 + 1.15*y)*near - y*0.28 - y*y*0.42;
+  d *= smoothstep(-0.1, 0.06, y);
+  return max(d, 0.0);
+}
+float sdCap(vec2 p, vec2 a, vec2 b, float r){
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return length(pa - ba*h) - r;
+}
+vec3 fireColor(float v){
+  v = clamp(v, 0.0, 1.6);
+  vec3 c = vec3(0.0);
+  c = mix(c, vec3(0.55, 0.05, 0.01), smoothstep(0.02, 0.28, v));
+  c = mix(c, vec3(1.00, 0.33, 0.03), smoothstep(0.22, 0.52, v));
+  c = mix(c, vec3(1.00, 0.68, 0.16), smoothstep(0.46, 0.80, v));
+  c = mix(c, vec3(1.00, 0.92, 0.62), smoothstep(0.86, 1.30, v));
+  return c;
+}
+void main(){
+  float sc = 2.0 / uRes.y;
+  sc *= max(1.0, 1.5 * uRes.y / max(uRes.x, 1.0) * 0.62);
+  vec2 p = (gl_FragCoord.xy - vec2(uRes.x*0.5, uRes.y*0.27)) * sc;
+  float t = uTime;
+  float flick = 0.80 + 0.20*noise(vec2(t*2.7, 3.1)) + 0.10*(noise(vec2(t*9.0, 8.0)) - 0.5);
+  flick += uPop * 0.22;
+  float horizon = 0.34;
+  vec3 col;
+  if (p.y > horizon){
+    float k = clamp((p.y - horizon) / 1.6, 0.0, 1.0);
+    col = mix(vec3(0.030, 0.040, 0.070), vec3(0.006, 0.008, 0.018), k);
+    vec2 g = floor(gl_FragCoord.xy / 3.0);
+    float s = hash(g);
+    float tw = 0.6 + 0.4*sin(t*(1.0 + s*3.0) + s*40.0);
+    float star = smoothstep(0.9982, 1.0, s) * tw * smoothstep(horizon + 0.05, horizon + 0.55, p.y);
+    col += vec3(0.75, 0.80, 0.95) * star * 0.55;
+    col += vec3(0.020, 0.028, 0.045) * exp(-(p.y - horizon)*7.0);
+  } else {
+    float depth = (horizon - p.y);
+    vec2 gp = vec2(p.x / (0.35 + depth*1.1), 1.0 / (0.12 + depth));
+    float grain = fbm(gp*vec2(9.0, 5.0)) * 0.6 + hash(gl_FragCoord.xy)*0.4;
+    vec3 sand = vec3(0.036, 0.031, 0.028) * (0.55 + 0.9*grain);
+    vec2 d = vec2(p.x, (p.y + 0.02) * 3.1);
+    float r2 = dot(d, d);
+    float light = flick * 1.15 / (1.0 + r2*5.5);
+    vec3 warm = vec3(1.0, 0.44, 0.13) * light * (0.45 + 0.9*grain);
+    col = sand + warm * 0.62;
+    float sea = smoothstep(horizon - 0.075, horizon - 0.02, p.y);
+    vec3 seaCol = vec3(0.012, 0.018, 0.032) + vec3(0.03,0.035,0.05)*smoothstep(0.55, 0.9, noise(vec2(p.x*14.0 + t*0.25, p.y*90.0)))*0.5;
+    seaCol += vec3(0.30, 0.12, 0.04) * light * 0.10;
+    col = mix(col, seaCol, sea);
+  }
+  float back = min(sdCap(p, vec2(-0.40, 0.035), vec2(0.34, 0.11), 0.050), sdCap(p, vec2(-0.30, 0.13), vec2(0.42, 0.030), 0.046));
+  if (back < 0.0){
+    float bark = fbm(p*vec2(26.0, 70.0));
+    vec3 wood = vec3(0.050, 0.030, 0.020) * (0.5 + bark);
+    float ember = smoothstep(0.30, 0.0, abs(p.x)) * (0.35 + 0.65*noise(p*22.0 + t*0.5));
+    wood += vec3(1.0, 0.30, 0.05) * ember * 0.55 * flick;
+    col = wood;
+  }
+  float f1 = tongue(p - vec2( 0.00, 0.020), 1.00, 0.30, 0.0, t);
+  float f2 = tongue(p - vec2(-0.17, 0.010), 0.64, 0.20, 1.0, t*1.13);
+  float f3 = tongue(p - vec2( 0.18, 0.015), 0.70, 0.21, 2.0, t*0.94);
+  float f4 = tongue(p - vec2( 0.05, 0.030), 0.44, 0.34, 3.0, t*1.31);
+  float fm = max(max(f1, f2), max(f3, f4));
+  float f = fm + 0.20*(f1 + f2 + f3 + f4 - fm);
+  f *= 0.80 + 0.12*flick + uPop*0.10;
+  vec3 fc = fireColor(f);
+  col = col*(1.0 - smoothstep(0.20, 0.70, f)) + fc;
+  float front = min(sdCap(p, vec2(-0.46, 0.000), vec2(0.20, -0.055), 0.058), sdCap(p, vec2(-0.12, -0.075), vec2(0.48, 0.005), 0.060));
+  if (front < 0.0){
+    float edge = smoothstep(-0.060, 0.0, front);
+    float bark = fbm(p*vec2(24.0, 64.0) + 3.0);
+    vec3 wood = vec3(0.060, 0.036, 0.024) * (0.35 + bark) * (1.0 - 0.6*edge);
+    float top = smoothstep(-0.03, 0.035, p.y + 0.02 - 0.10*abs(p.x - 0.02));
+    float cracks = smoothstep(0.52, 0.78, fbm(p*vec2(30.0, 44.0) + vec2(0.0, t*0.06)));
+    float glow = top * smoothstep(0.42, 0.0, abs(p.x - 0.02)) * (0.25 + 0.95*cracks);
+    glow *= 0.75 + 0.25*noise(vec2(p.x*9.0, t*1.4));
+    wood += vec3(1.0, 0.28, 0.04) * glow * 0.95 * flick;
+    wood += vec3(1.0, 0.75, 0.3) * pow(glow, 3.0) * 0.5;
+    col = wood;
+  }
+  vec2 gd = vec2(p.x, (p.y - 0.30)*0.72);
+  float halo = exp(-dot(gd, gd)*3.6) * flick;
+  col += vec3(0.95, 0.36, 0.09) * halo * 0.20;
+  vec2 uv = gl_FragCoord.xy / uRes;
+  col *= 1.0 - 0.45*dot(uv - 0.5, uv - 0.5)*1.6;
+  col += (hash(gl_FragCoord.xy + fract(t)*61.0) - 0.5) / 255.0;
+  gl_FragColor = vec4(pow(max(col, 0.0), vec3(0.92)), 1.0);
+}
+</script>
+
+<script>
+(() => {
+  'use strict';
+  const fireCv = document.getElementById('fire');
+  const sparkCv = document.getElementById('sparks');
+  const hint = document.getElementById('hint');
+  const sx = sparkCv.getContext('2d');
+  const GLOPT = { antialias: false, alpha: false, depth: false, stencil: false };
+  let gl = fireCv.getContext('webgl2', GLOPT);
+  const isGL2 = !!gl;
+  if (!gl) gl = fireCv.getContext('webgl', GLOPT);
+  let mode = 0;   // 2 = 流れを計算する火 / 1 = 簡単な火 / 0 = 描けない
+
+  // ====================================================================
+  // シェーダ（流れを計算する火）
+  // 火は「熱い空気が上がる・渦を巻く・燃料が空気と混ざった所で燃える」を
+  // 小さなマス目の上で毎コマ計算して出す。炎の形はどこにも描いていない。
+  // ====================================================================
+  const HEAD = '#version 300 es\nprecision highp float;\nprecision highp sampler2D;\n';
+  const VS3 = '#version 300 es\nin vec2 a; out vec2 vUv; void main(){ vUv = a*0.5 + 0.5; gl_Position = vec4(a, 0.0, 1.0); }';
+  const VS1 = 'attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }';
+
+  // 共通: 計算する範囲（画面の中の四角）、ノイズ、薪の形
+  const COMMON = `
+const vec2 D0 = vec2(-0.80, -0.16);   // 計算する四角の左下（火の根元が原点、上が +y）
+const float DS = 1.60;                // 四角の一辺
+const float GROUND = -0.125;
+float hash(vec2 p){ p = fract(p * vec2(443.897, 441.423)); p += dot(p, p + 19.19); return fract(p.x * p.y); }
+float noise(vec2 p){
+  vec2 i = floor(p), f = fract(p);
+  vec2 u = f*f*(3.0 - 2.0*f);
+  return mix(mix(hash(i), hash(i+vec2(1,0)), u.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), u.x), u.y);
+}
+float fbm(vec2 p){
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 5; i++){ v += a * noise(p); p = mat2(0.8, 0.6, -0.6, 0.8) * p * 2.03; a *= 0.5; }
+  return v;
+}
+float fbm3(vec2 p){
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 3; i++){ v += a * noise(p); p = mat2(0.8, 0.6, -0.6, 0.8) * p * 2.03; a *= 0.5; }
+  return v / 0.875;
+}
+// 薪1本。太さを場所ごとに少し変えて、まっすぐな棒に見えないようにする
+float logSD(vec2 p, vec2 a, vec2 b, float r, float seed){
+  vec2 ba = b - a;
+  float h = clamp(dot(p - a, ba) / dot(ba, ba), 0.0, 1.0);
+  float wob = (noise(vec2(h*7.0 + seed*9.1, seed)) - 0.5) * 0.30 + (noise(vec2(h*23.0, seed*3.7)) - 0.5) * 0.10;
+  return length(p - a - ba*h) - r*(1.0 + wob);
+}
+float sdBack(vec2 p){
+  // 奥の2本は、もたせかけて立てる（炎の中に黒い影として見える）
+  return min(logSD(p, vec2(-0.37, 0.000), vec2(0.10, 0.300), 0.047, 1.0),
+             logSD(p, vec2(0.41, 0.010), vec2(-0.07, 0.235), 0.043, 2.0));
+}
+float sdFront(vec2 p){
+  return min(logSD(p, vec2(-0.48, -0.065), vec2(0.22, 0.030), 0.052, 3.0),
+             logSD(p, vec2(-0.17, 0.022), vec2(0.50, -0.070), 0.055, 4.0));
+}
+`;
+
+  // 光り方: すす(S)が熱い(T)ほど明るい。暗い所は赤、明るい所は黄〜白になる
+  const EMIT = `
+uniform float uExpo, uSgain, uFill, uTpow, uS0;
+vec3 fireEmit(vec4 f){
+  float T = max(f.r, 0.0);
+  float L = uExpo * (uSgain * max(f.b - uS0, 0.0) + uFill) * pow(T, uTpow);
+  vec3 hue = mix(vec3(1.0, 0.15, 0.02), vec3(1.0, 0.43, 0.10), smoothstep(0.25, 0.95, T));
+  return hue * L;
+}
+`;
+
+  const FS = {
+    // 薪と地面（動かない物）と、燃料の出る場所を1回だけ描く
+    obs: `
+in vec2 vUv; out vec4 o;
+void main(){
+  vec2 p = D0 + vUv*DS;
+  float sf = sdFront(p), sb = sdBack(p);
+  float solid = (sf < 0.0 || p.y < GROUND) ? 1.0 : 0.0;
+  float e = 0.004;
+  vec2 nf = normalize(vec2(sdFront(p+vec2(e,0.0)) - sdFront(p-vec2(e,0.0)), sdFront(p+vec2(0.0,e)) - sdFront(p-vec2(0.0,e))) + 1e-6);
+  vec2 nb = normalize(vec2(sdBack(p+vec2(e,0.0)) - sdBack(p-vec2(e,0.0)), sdBack(p+vec2(0.0,e)) - sdBack(p-vec2(0.0,e))) + 1e-6);
+  float bandF = smoothstep(0.045, 0.004, sf) * step(0.0, sf) * (0.10 + 0.90*pow(max(nf.y, 0.0), 1.3));
+  float bandB = smoothstep(0.034, 0.0, abs(sb)) * (0.22 + 0.78*max(nb.y, 0.0)) * 0.85;
+  float mid = smoothstep(0.56, 0.24, abs(p.x - 0.02));
+  vec2 c = vec2((p.x - 0.03)/0.30, (p.y - 0.03)/0.07);
+  float coal = smoothstep(1.0, 0.3, dot(c, c)) * 0.55;
+  float band = max(max(bandF, bandB) * mid, coal) * (1.0 - solid);
+  o = vec4(solid, band, 0.0, 1.0);
+}`,
+    // 渦の強さ
+    curl: `
+uniform sampler2D uVel; uniform vec2 uTx;
+in vec2 vUv; out vec4 o;
+void main(){
+  float l = texture(uVel, vUv - vec2(uTx.x, 0.0)).y, r = texture(uVel, vUv + vec2(uTx.x, 0.0)).y;
+  float b = texture(uVel, vUv - vec2(0.0, uTx.y)).x, t = texture(uVel, vUv + vec2(0.0, uTx.y)).x;
+  o = vec4(0.5*((r - l) - (t - b)), 0.0, 0.0, 1.0);
+}`,
+    // 流れを運ぶ + 熱い所を上へ押す + 渦を保つ + ゆらぎ + 風
+    vel: `
+uniform sampler2D uVel, uField, uCurl, uObs;
+uniform vec2 uTx;
+uniform float uDt, uTime, uBuoy, uConf, uFcap, uTurb, uDamp, uWind, uTf, uTs;
+in vec2 vUv; out vec4 o;
+void main(){
+  vec4 ob = texture(uObs, vUv);
+  if (ob.r > 0.5){ o = vec4(0.0); return; }
+  vec2 v = texture(uVel, vUv - uDt*texture(uVel, vUv).xy).xy;
+  float T = texture(uField, vUv).r;
+  float hot = smoothstep(0.02, 0.25, T);
+  v.y += uBuoy * max(T - 0.02, 0.0) * uDt;
+  float c  = texture(uCurl, vUv).r;
+  float cl = abs(texture(uCurl, vUv - vec2(uTx.x, 0.0)).r), cr = abs(texture(uCurl, vUv + vec2(uTx.x, 0.0)).r);
+  float cb = abs(texture(uCurl, vUv - vec2(0.0, uTx.y)).r), ct = abs(texture(uCurl, vUv + vec2(0.0, uTx.y)).r);
+  vec2 g = 0.5*vec2(cr - cl, ct - cb);
+  vec2 fc = uConf * c * vec2(g.y, -g.x) / (length(g) + 1e-4);
+  float m = length(fc);
+  if (m > uFcap) fc *= uFcap / m;
+  v += fc * uDt * (0.2 + 0.8*hot);
+  vec2 p = D0 + vUv*DS;
+  // ゆらぎは炎と一緒に上へ流す（その場に止まった模様だと、炎が編んだ縄のようになる）
+  vec2 q = p*uTf - vec2(uTime*0.23, uTime*uTs*uTf);
+  vec2 q2 = p*uTf*2.7 - vec2(-uTime*0.41, uTime*uTs*uTf*2.7);
+  vec2 n = vec2(noise(q + 13.1) - 0.5, noise(q*1.3 + 71.7) - 0.5) + 0.6*vec2(noise(q2 + 3.3) - 0.5, noise(q2*1.2 + 47.0) - 0.5);
+  v += uTurb * n * vec2(1.0, 0.5) * (hot + ob.g) * uDt;
+  v.x += uWind * (noise(vec2(uTime*0.17, 5.0)) - 0.5 + 0.5*(noise(vec2(uTime*0.61, 9.0)) - 0.5)) * (0.3 + hot) * uDt;
+  v *= exp(-uDamp*uDt);
+  o = vec4(v, 0.0, 1.0);
+}`,
+    // 燃えている所ではガスがふくらむ（これが無いと、炎が細いひも1本に絞られる）
+    div: `
+uniform sampler2D uVel, uField; uniform vec2 uTx; uniform float uExp;
+in vec2 vUv; out vec4 o;
+void main(){
+  float l = texture(uVel, vUv - vec2(uTx.x, 0.0)).x, r = texture(uVel, vUv + vec2(uTx.x, 0.0)).x;
+  float b = texture(uVel, vUv - vec2(0.0, uTx.y)).y, t = texture(uVel, vUv + vec2(0.0, uTx.y)).y;
+  vec4 f = texture(uField, vUv);
+  float e = uExp * max(f.g, 0.0) * max(f.a, 0.0) * smoothstep(0.16, 0.30, f.r);
+  o = vec4(0.5*((r - l) + (t - b)) - e*uTx.x, 0.0, 0.0, 1.0);
+}`,
+    // 空気が湧いたり消えたりしないように、圧力を求める（くり返し）
+    jac: `
+uniform sampler2D uP, uDiv, uObs; uniform vec2 uTx;
+in vec2 vUv; out vec4 o;
+float P(vec2 uv, float pc){
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0;   // 横と上は外とつながっている
+  if (texture(uObs, uv).r > 0.5) return pc;                 // 薪・地面は通さない
+  return texture(uP, uv).r;
+}
+void main(){
+  float pc = texture(uP, vUv).r;
+  float s = P(vUv - vec2(uTx.x, 0.0), pc) + P(vUv + vec2(uTx.x, 0.0), pc) + P(vUv - vec2(0.0, uTx.y), pc) + P(vUv + vec2(0.0, uTx.y), pc);
+  o = vec4((s - texture(uDiv, vUv).r) * 0.25, 0.0, 0.0, 1.0);
+}`,
+    grad: `
+uniform sampler2D uP, uVel, uObs; uniform vec2 uTx;
+in vec2 vUv; out vec4 o;
+float P(vec2 uv, float pc){
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0;
+  if (texture(uObs, uv).r > 0.5) return pc;
+  return texture(uP, uv).r;
+}
+void main(){
+  if (texture(uObs, vUv).r > 0.5){ o = vec4(0.0); return; }
+  float pc = texture(uP, vUv).r;
+  float l = P(vUv - vec2(uTx.x, 0.0), pc), r = P(vUv + vec2(uTx.x, 0.0), pc);
+  float b = P(vUv - vec2(0.0, uTx.y), pc), t = P(vUv + vec2(0.0, uTx.y), pc);
+  vec2 v = texture(uVel, vUv).xy - 0.5*vec2(r - l, t - b);
+  o = vec4(v, 0.0, 1.0);
+}`,
+    // 熱(T)・燃料(Y)・すす(S)・空気(O) を流れに乗せて運び、燃やす
+    field: `
+uniform sampler2D uVel, uField, uObs;
+uniform float uDt, uTime, uPop, uFuel, uBurn, uHeat, uCool, uSoot, uSdec, uSto, uOrel, uYdec;
+in vec2 vUv; out vec4 o;
+void main(){
+  vec4 ob = texture(uObs, vUv);
+  vec4 f = texture(uField, vUv - uDt*texture(uVel, vUv).xy);
+  float T = f.r * 0.999, Y = f.g, S = f.b, O = f.a;
+  vec2 p = D0 + vUv*DS;
+  if (ob.g > 0.003){
+    // 薪の表面から燃料（燃えるガス）が出る。出る場所と強さは、ゆっくり移り変わる
+    float z = max(smoothstep(0.36, 0.66, noise(vec2(p.x*4.2 + uTime*0.11, uTime*0.19))),
+                  smoothstep(0.40, 0.70, noise(vec2(p.x*6.3 - uTime*0.08, 31.7 + uTime*0.27))));
+    float fl = smoothstep(0.25, 0.80, fbm3(p*30.0 - vec2(0.0, uTime*2.4)));
+    Y += ob.g * uFuel * (0.22 + 0.78*z) * (0.35 + 0.65*fl) * (1.0 + 1.6*uPop) * uDt;
+    T = max(T, ob.g * (0.30 + 0.20*fl));   // 種火
+  }
+  // 熱くて、燃料と空気が両方ある所だけ燃える
+  float ign = smoothstep(0.16, 0.30, T);
+  float burn = max(min(min(Y, O / uSto), uBurn * Y * O * ign * uDt), 0.0);
+  Y -= burn; O -= burn * uSto; T += uHeat * burn; S += uSoot * burn;
+  T /= (1.0 + uCool * T*T*T * uDt);                 // 熱いほど速く冷める
+  S *= exp(-uSdec * uDt);
+  Y *= exp(-uYdec * uDt);
+  O += (1.0 - O) * (1.0 - exp(-uOrel * uDt));       // 手前と奥から空気が入ってくる分
+  float edge = smoothstep(0.0, 0.05, vUv.x) * smoothstep(1.0, 0.95, vUv.x) * smoothstep(1.0, 0.90, vUv.y);
+  float k = mix(exp(-10.0*uDt), 1.0, edge);
+  T *= k; Y *= k; S *= k; O = mix(1.0, O, edge);
+  if (ob.r > 0.5){ T = 0.0; Y = 0.0; S = 0.0; O = 1.0; }
+  o = vec4(T, Y, S, O);
+}`,
+    // にじみ用に、火の光だけを小さく描く
+    pre: EMIT + `
+uniform sampler2D uField; uniform vec2 uTx; uniform float uEnc;
+in vec2 vUv; out vec4 o;
+void main(){
+  vec3 c = fireEmit(texture(uField, vUv + uTx*vec2(-1.0, -1.0))) + fireEmit(texture(uField, vUv + uTx*vec2(1.0, -1.0)))
+         + fireEmit(texture(uField, vUv + uTx*vec2(-1.0, 1.0))) + fireEmit(texture(uField, vUv + uTx*vec2(1.0, 1.0)));
+  o = vec4(min(c*0.25, vec3(24.0)) * uEnc, 1.0);
+}`,
+    blur: `
+uniform sampler2D uTex; uniform vec2 uDir;
+in vec2 vUv; out vec4 o;
+void main(){
+  vec3 c = texture(uTex, vUv).rgb * 0.227;
+  c += (texture(uTex, vUv + uDir*1.0).rgb + texture(uTex, vUv - uDir*1.0).rgb) * 0.194;
+  c += (texture(uTex, vUv + uDir*2.0).rgb + texture(uTex, vUv - uDir*2.0).rgb) * 0.122;
+  c += (texture(uTex, vUv + uDir*3.0).rgb + texture(uTex, vUv - uDir*3.0).rgb) * 0.054;
+  c += (texture(uTex, vUv + uDir*4.0).rgb + texture(uTex, vUv - uDir*4.0).rgb) * 0.016;
+  o = vec4(c, 1.0);
+}`,
+    // 仕上げ: 夜の浜・薪・火・にじみを1枚にする
+    fin: EMIT + `
+uniform vec2 uRes;
+uniform float uTime, uPop, uGlowK, uBloomK, uEnc;
+uniform sampler2D uField, uBloom;
+out vec4 o;
+void main(){
+  float sc = 2.0 / uRes.y;
+  sc *= max(1.0, 1.5 * uRes.y / max(uRes.x, 1.0) * 0.62);   // 縦長の画面では少し引く
+  vec2 p = (gl_FragCoord.xy - vec2(uRes.x*0.5, uRes.y*0.27)) * sc;
+  float t = uTime;
+  // 火ぜんたいの明るさ（計算した火から取る。砂や薪を照らすのに使う）
+  vec3 avg = textureLod(uBloom, vec2(0.5), 7.0).rgb / uEnc;
+  float fl = clamp(dot(avg, vec3(0.45, 0.45, 0.10)) * uGlowK, 0.0, 1.8);
+  float horizon = 0.34;
+  vec3 col;
+  if (p.y > horizon){
+    float k = clamp((p.y - horizon) / 1.6, 0.0, 1.0);
+    col = mix(vec3(0.030, 0.040, 0.070), vec3(0.006, 0.008, 0.018), k);
+    float s = hash(floor(gl_FragCoord.xy / 3.0));
+    float tw = 0.6 + 0.4*sin(t*(1.0 + s*3.0) + s*40.0);
+    float star = smoothstep(0.9982, 1.0, s) * tw * smoothstep(horizon + 0.05, horizon + 0.55, p.y);
+    col += vec3(0.75, 0.80, 0.95) * star * 0.55;
+    col += vec3(0.020, 0.028, 0.045) * exp(-(p.y - horizon)*7.0);
+  } else {
+    float depth = (horizon - p.y);
+    vec2 gp = vec2(p.x / (0.35 + depth*1.1), 1.0 / (0.12 + depth));
+    float grain = fbm(gp*vec2(9.0, 5.0)) * 0.6 + hash(gl_FragCoord.xy)*0.4;
+    vec3 sand = vec3(0.036, 0.031, 0.028) * (0.55 + 0.9*grain);
+    vec2 d = vec2(p.x, (p.y + 0.02) * 3.1);
+    float light = fl * 1.25 / (1.0 + dot(d, d)*5.5);
+    col = sand + vec3(1.0, 0.44, 0.13) * light * (0.45 + 0.9*grain) * 0.62;
+    float sea = smoothstep(horizon - 0.075, horizon - 0.02, p.y);
+    vec3 seaCol = vec3(0.012, 0.018, 0.032) + vec3(0.03, 0.035, 0.05)*smoothstep(0.55, 0.9, noise(vec2(p.x*14.0 + t*0.25, p.y*90.0)))*0.5;
+    seaCol += vec3(0.30, 0.12, 0.04) * light * 0.10;
+    col = mix(col, seaCol, sea);
+  }
+  vec2 uv = (p - D0) / DS;
+  bool pile = abs(p.x) < 0.66 && p.y > -0.21 && p.y < 0.40;
+  float heatX = smoothstep(0.50, 0.08, abs(p.x - 0.02));
+
+  // ---- 奥の薪（火に照らされて見える。割れ目が赤く光る）
+  if (pile && sdBack(p) < 0.0){
+    float bark = fbm(p*vec2(26.0, 70.0));
+    vec3 wood = vec3(0.070, 0.038, 0.022) * (0.35 + bark) * (0.5 + 2.2*fl*heatX);
+    float cr = smoothstep(0.50, 0.74, fbm(p*vec2(36.0, 52.0) + 7.0));
+    float g = cr * heatX * (0.55 + 0.45*noise(vec2(p.x*7.0 + 3.0, t*0.7)));
+    wood += vec3(1.0, 0.24, 0.03) * g * 1.3 + vec3(1.0, 0.62, 0.22) * g*g*g * 1.6;
+    col = wood;
+  }
+  // ---- 熾（おき）: 薪のあいだで赤く光る炭
+  if (pile){
+    vec2 c = vec2((p.x - 0.03)/0.36, (p.y - 0.035)/0.075);
+    float bed = smoothstep(1.0, 0.35, dot(c, c));
+    if (bed > 0.0){
+      float hot = smoothstep(0.38, 0.72, fbm(p*vec2(30.0, 42.0) + 11.0)) * (0.6 + 0.4*noise(vec2(p.x*11.0, t*0.9 + p.y*9.0)));
+      col = mix(col, vec3(0.030, 0.012, 0.008), bed*0.6);
+      col += (vec3(1.0, 0.22, 0.03) * hot * 1.4 + vec3(1.0, 0.60, 0.20) * hot*hot*hot * 1.5) * bed;
+    }
+  }
+  // ---- 火（光は足し算。うしろが透けて見える）
+  // 奥の薪の前では火をうすくする（薪が黒い影として炎の中に見える）
+  float bshade = pile ? smoothstep(0.006, -0.012, sdBack(p)) : 0.0;
+  if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) col += fireEmit(texture(uField, uv)) * (1.0 - 0.72*bshade);
+
+  // ---- 手前の薪（こちらは影になる。上のふちだけ火に照らされる）
+  if (pile){
+    float sf = sdFront(p);
+    if (sf < 0.0){
+      float e = 0.006;
+      vec2 n = normalize(vec2(sdFront(p+vec2(e,0.0)) - sdFront(p-vec2(e,0.0)), sdFront(p+vec2(0.0,e)) - sdFront(p-vec2(0.0,e))) + 1e-5);
+      float bark = fbm(p*vec2(24.0, 64.0) + 3.0);
+      vec3 wood = vec3(0.034, 0.021, 0.014) * (0.35 + bark);
+      float rim = smoothstep(-0.026, -0.003, sf);
+      wood += vec3(1.0, 0.34, 0.07) * rim * pow(max(n.y, 0.0), 1.2) * (0.20 + 0.80*heatX) * (0.25 + 0.9*fl) * 0.85 * (0.45 + 0.9*bark);
+      float cr = smoothstep(0.50, 0.76, fbm(p*vec2(30.0, 44.0) + vec2(0.0, t*0.05)));
+      float top = smoothstep(-0.050, -0.004, sf) * smoothstep(-0.2, 0.6, n.y);
+      float g = top * heatX*heatX * cr * (0.6 + 0.4*noise(vec2(p.x*9.0, t*1.2)));
+      wood += vec3(1.0, 0.25, 0.03) * g * 1.5 + vec3(1.0, 0.66, 0.25) * g*g*g * 1.4;
+      wood += vec3(0.25, 0.09, 0.03) * max(-n.y, 0.0) * rim * fl * 0.25;
+      col = wood;
+    }
+  }
+  // ---- 火のまわりのにじみ
+  vec2 bu = clamp(uv, 0.0, 1.0);
+  float win = smoothstep(0.0, 0.26, uv.x) * smoothstep(1.0, 0.74, uv.x) * smoothstep(-0.04, 0.03, uv.y) * smoothstep(1.0, 0.76, uv.y);
+  vec3 bl = textureLod(uBloom, bu, 0.0).rgb * 0.30 + textureLod(uBloom, bu, 2.0).rgb * 0.24 + textureLod(uBloom, bu, 4.0).rgb * 0.14;
+  float fshade = pile ? smoothstep(0.004, -0.014, sdFront(p)) : 0.0;
+  col += bl / uEnc * win * uBloomK * (1.0 - 0.65*fshade) * (1.0 - 0.45*bshade);
+  vec2 gd = vec2(p.x, (p.y - 0.30)*0.72);
+  col += vec3(0.95, 0.36, 0.09) * exp(-dot(gd, gd)*3.0) * fl * 0.14;
+
+  vec2 su = gl_FragCoord.xy / uRes;
+  col *= 1.0 - 0.45*dot(su - 0.5, su - 0.5)*1.6;
+  col = 1.0 - exp(-max(col, 0.0));                    // 明るすぎる所は白へ寄せる（カメラと同じ）
+  col += (hash(gl_FragCoord.xy + fract(t)*61.0) - 0.5) / 255.0;
+  o = vec4(pow(max(col, 0.0), vec3(0.92)), 1.0);
+}`
+  };
+
+  // ---------- WebGL の下ごしらえ
+  function compile(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.error(gl.getShaderInfoLog(s)); return null; }
+    return s;
+  }
+  function link(vsSrc, fsSrc) {
+    const vs = compile(gl.VERTEX_SHADER, vsSrc), fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) return null;
+    const p = gl.createProgram();
+    gl.attachShader(p, vs); gl.attachShader(p, fs);
+    gl.bindAttribLocation(p, 0, 'a');
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error(gl.getProgramInfoLog(p)); return null; }
+    return p;
+  }
+  if (gl) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  }
+
+  // 調整する数字（火の性格）
+  const P = {
+    buoy: 3.4, expn: 22, conf: 8, fcap: 6, turb: 2.4, tfreq: 4.5, tspd: 1.0, damp: 1.3, wind: 0.5,
+    fuel: 7.5, burn: 10, heat: 3.2, cool: 8, soot: 1, sdec: 5, sto: 1.2, orel: 4, ydec: 0.2,
+    expo: 14, sgain: 1.6, s0: 0.03, fill: 0, tpow: 1.6, glowK: 3, bloomK: 1.4
+  };
+  // 細かさ（マス目の数）。重い機種では自動で下げる
+  const TIERS = [[256, 512, 26], [192, 384, 20], [128, 256, 14]];
+  const BL = 128;
+  let tier = 0, N = 0, M = 0, ITER = 0, enc = 1;
+  let F4 = null, F2 = null, F1 = null, FB8 = null, FBL = null;
+  const pr = {};
+  let vel, pres, dive, curl, field, obs, blC, blB, blA;
+  let cur = null, unitNo = 0;
+
+  function mkTarget(w, h, f, filter) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, f[0], w, h, 0, f[1], f[2], null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter === gl.NEAREST ? gl.NEAREST : gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.clearColor(0, 0, 0, 1);
+    if (ok) gl.clear(gl.COLOR_BUFFER_BIT);
+    return { tex, fb, w, h, ok };
+  }
+  function freeTarget(x) { if (x) { gl.deleteTexture(x.tex); gl.deleteFramebuffer(x.fb); } }
+  function mkPair(w, h, f, filter) {
+    const o = { r: mkTarget(w, h, f, filter), w: mkTarget(w, h, f, filter) };
+    o.swap = () => { const k = o.r; o.r = o.w; o.w = k; };
+    return o;
+  }
+  function freePair(x) { if (x) { freeTarget(x.r); freeTarget(x.w); } }
+  function use(prog, target, w, h) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target ? target.fb : null);
+    gl.viewport(0, 0, target ? target.w : w, target ? target.h : h);
+    gl.useProgram(prog.p);
+    cur = prog; unitNo = 0;
+  }
+  function U(name, a, b) {
+    const l = cur.loc(name);
+    if (l === null) return;
+    if (b === undefined) gl.uniform1f(l, a); else gl.uniform2f(l, a, b);
+  }
+  function TX(name, target) {
+    gl.activeTexture(gl.TEXTURE0 + unitNo);
+    gl.bindTexture(gl.TEXTURE_2D, target.tex);
+    const l = cur.loc(name);
+    if (l !== null) gl.uniform1i(l, unitNo);
+    unitNo++;
+  }
+  function go() { gl.drawArrays(gl.TRIANGLES, 0, 3); }
+
+  function build() {
+    freePair(vel); freePair(pres); freePair(field); freeTarget(dive); freeTarget(curl); freeTarget(obs);
+    N = TIERS[tier][0]; M = TIERS[tier][1]; ITER = TIERS[tier][2];
+    vel = mkPair(N, N, F2, gl.LINEAR);
+    pres = mkPair(N, N, F1, gl.NEAREST);
+    dive = mkTarget(N, N, F1, gl.NEAREST);
+    curl = mkTarget(N, N, F1, gl.NEAREST);
+    field = mkPair(M, M, F4, gl.LINEAR);
+    obs = mkTarget(N, N, FB8, gl.LINEAR);
+    use(pr.obs, obs); go();
+  }
+  function initSim() {
+    gl.getExtension('EXT_color_buffer_float');
+    gl.getExtension('EXT_color_buffer_half_float');
+    FB8 = [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE];
+    const test = (f) => { const x = mkTarget(4, 4, f, gl.NEAREST); freeTarget(x); return x.ok; };
+    F4 = [gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT];
+    if (!test(F4)) return false;
+    F2 = [gl.RG16F, gl.RG, gl.HALF_FLOAT]; if (!test(F2)) F2 = F4;
+    F1 = [gl.R16F, gl.RED, gl.HALF_FLOAT]; if (!test(F1)) F1 = F4;
+    for (const k in FS) {
+      const p = link(VS3, HEAD + COMMON + FS[k]);
+      if (!p) return false;
+      const locs = {};
+      pr[k] = { p, loc(n) { if (!(n in locs)) locs[n] = gl.getUniformLocation(p, n); return locs[n]; } };
+    }
+    // にじみ用の小さい絵。平均の明るさも、これを縮めて取る
+    FBL = F4; enc = 1;
+    blA = mkTarget(BL, BL, FBL, gl.LINEAR_MIPMAP_LINEAR);
+    while (gl.getError() !== gl.NO_ERROR) { /* たまった分を捨てる */ }
+    gl.bindTexture(gl.TEXTURE_2D, blA.tex); gl.generateMipmap(gl.TEXTURE_2D);
+    if (gl.getError() !== gl.NO_ERROR) {
+      freeTarget(blA); FBL = FB8; enc = 0.25;
+      blA = mkTarget(BL, BL, FBL, gl.LINEAR_MIPMAP_LINEAR);
+      gl.bindTexture(gl.TEXTURE_2D, blA.tex); gl.generateMipmap(gl.TEXTURE_2D);
+    }
+    blB = mkTarget(BL, BL, FBL, gl.LINEAR);
+    blC = mkTarget(BL, BL, FBL, gl.LINEAR);
+    build();
+    return true;
+  }
+
+  // 火を1コマ分すすめる
+  function simStep(dt, t, pop) {
+    const tx = 1 / N;
+    use(pr.curl, curl); TX('uVel', vel.r); U('uTx', tx, tx); go();
+
+    use(pr.vel, vel.w);
+    TX('uVel', vel.r); TX('uField', field.r); TX('uCurl', curl); TX('uObs', obs);
+    U('uTx', tx, tx); U('uDt', dt); U('uTime', t);
+    U('uBuoy', P.buoy); U('uConf', P.conf); U('uFcap', P.fcap); U('uTurb', P.turb); U('uDamp', P.damp); U('uWind', P.wind); U('uTf', P.tfreq); U('uTs', P.tspd);
+    go(); vel.swap();
+
+    use(pr.div, dive); TX('uVel', vel.r); TX('uField', field.r); U('uTx', tx, tx); U('uExp', P.expn); go();
+
+    for (let i = 0; i < ITER; i++) {
+      use(pr.jac, pres.w); TX('uP', pres.r); TX('uDiv', dive); TX('uObs', obs); U('uTx', tx, tx); go();
+      pres.swap();
+    }
+    use(pr.grad, vel.w); TX('uP', pres.r); TX('uVel', vel.r); TX('uObs', obs); U('uTx', tx, tx); go();
+    vel.swap();
+
+    use(pr.field, field.w);
+    TX('uVel', vel.r); TX('uField', field.r); TX('uObs', obs);
+    U('uDt', dt); U('uTime', t); U('uPop', pop);
+    U('uFuel', P.fuel); U('uBurn', P.burn); U('uHeat', P.heat); U('uCool', P.cool);
+    U('uSoot', P.soot); U('uSdec', P.sdec); U('uSto', P.sto); U('uOrel', P.orel); U('uYdec', P.ydec);
+    go(); field.swap();
+  }
+  function emitU() { U('uExpo', P.expo); U('uSgain', P.sgain); U('uFill', P.fill); U('uTpow', P.tpow); U('uS0', P.s0); }
+  function drawSim(t, pop) {
+    use(pr.pre, blC); TX('uField', field.r); U('uTx', 1 / M, 1 / M); U('uEnc', enc); emitU(); go();
+    use(pr.blur, blB); TX('uTex', blC); U('uDir', 1.3 / BL, 0); go();
+    use(pr.blur, blA); TX('uTex', blB); U('uDir', 0, 1.3 / BL); go();
+    gl.bindTexture(gl.TEXTURE_2D, blA.tex); gl.generateMipmap(gl.TEXTURE_2D);
+    use(pr.fin, null, W, H);
+    TX('uField', field.r); TX('uBloom', blA);
+    U('uRes', W, H); U('uTime', t); U('uPop', pop); U('uGlowK', P.glowK); U('uBloomK', P.bloomK); U('uEnc', enc); emitU();
+    go();
+  }
+
+  // ---------- 簡単な火（予備）
+  let p1 = null, u1 = null;
+  function initV1() {
+    p1 = link(VS1, document.getElementById('fs1').textContent);
+    if (!p1) return false;
+    u1 = { res: gl.getUniformLocation(p1, 'uRes'), time: gl.getUniformLocation(p1, 'uTime'), pop: gl.getUniformLocation(p1, 'uPop') };
+    return true;
+  }
+  function drawV1(t, pop) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, W, H);
+    gl.useProgram(p1);
+    gl.uniform2f(u1.res, W, H); gl.uniform1f(u1.time, t); gl.uniform1f(u1.pop, pop);
+    go();
+  }
+  if (gl) {
+    try { if (isGL2 && initSim()) mode = 2; } catch (e) { console.error(e); }
+    if (!mode && initV1()) mode = 1;
+  }
+  if (!mode) document.getElementById('nogl').style.display = 'flex';
+
+  // ---------- 画面の大きさ。重くならないよう、描く点の数に上限をつける
+  let W = 1, H = 1, scale = 1, unit = 1, baseX = 0, baseY = 0;
+  const MAX_PIXELS = 1.1e6;
+  function resize() {
+    const cw = Math.max(1, window.innerWidth), ch = Math.max(1, window.innerHeight);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    scale = Math.min(dpr, Math.sqrt(MAX_PIXELS / (cw * ch)));
+    W = Math.max(1, Math.round(cw * scale)); H = Math.max(1, Math.round(ch * scale));
+    fireCv.width = W; fireCv.height = H;
+    sparkCv.width = W; sparkCv.height = H;
+    // シェーダと同じ座標の取り方（1単位が何ピクセルか）
+    let sc = 2.0 / H;
+    sc *= Math.max(1, 1.5 * H / Math.max(W, 1) * 0.62);
+    unit = 1 / sc;
+    baseX = W * 0.5; baseY = H - H * 0.27;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---------- 火の粉
+  const sparks = [];
+  const MAX_SPARKS = 260;
+  function addSpark(strong) {
+    if (sparks.length >= MAX_SPARKS) return;
+    const a = (Math.random() - 0.5) * (strong ? 1.5 : 0.7);
+    const sp = (strong ? 0.7 + Math.random() * 1.0 : 0.35 + Math.random() * 0.5);
+    const x = (Math.random() - 0.5) * 0.34, y = 0.04 + Math.random() * 0.22;
+    sparks.push({
+      x, y, tx: x, ty: y,
+      vx: Math.sin(a) * sp * 0.6, vy: Math.cos(a) * sp,
+      life: 0, max: 0.9 + Math.random() * (strong ? 2.4 : 1.7),
+      ph: Math.random() * 100, size: 0.6 + Math.random() * 1.0
+    });
+  }
+  function stepSparks(dt, t) {
+    sx.clearRect(0, 0, W, H);
+    sx.globalCompositeOperation = 'lighter';
+    sx.lineCap = 'round';
+    const lag = Math.min(1, dt * 13);
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i];
+      s.life += dt;
+      if (s.life > s.max || s.y > 2.2) { sparks.splice(i, 1); continue; }
+      // 熱い空気に乗って、ふらふら曲がりながら上がる
+      s.vx += (Math.sin(t * 3.1 + s.ph) * 0.7 + Math.sin(t * 7.3 + s.ph * 1.7) * 0.4) * dt;
+      s.vy += (0.30 - s.vy * 0.55) * dt;
+      s.vx *= (1 - 0.6 * dt);
+      s.x += s.vx * dt; s.y += s.vy * dt;
+      s.tx += (s.x - s.tx) * lag; s.ty += (s.y - s.ty) * lag;   // 尾は少し遅れてついてくる
+      const k = 1 - s.life / s.max;
+      const a = Math.min(1, k * 1.6) * 0.95;
+      const g = Math.round(90 + 150 * k), b = Math.round(20 + 90 * k * k);
+      sx.strokeStyle = 'rgba(255,' + g + ',' + b + ',' + a.toFixed(3) + ')';
+      sx.lineWidth = Math.max(1, s.size * scale * (0.6 + 0.6 * k));
+      sx.beginPath();
+      sx.moveTo(baseX + s.tx * unit, baseY - s.ty * unit);
+      sx.lineTo(baseX + s.x * unit, baseY - s.y * unit);
+      sx.stroke();
+    }
+  }
+
+  // ---------- 音（タップしてから鳴らす）
+  let ac = null, master = null, noiseBuf = null, soundOn = false;
+  function makeNoise(seconds) {
+    const n = Math.floor(ac.sampleRate * seconds);
+    const buf = ac.createBuffer(1, n, ac.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1;
+    return buf;
+  }
+  let roarGain = null;
+  function startSound() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return false;
+    ac = new AC();
+    master = ac.createGain(); master.gain.value = 0;
+    master.connect(ac.destination);
+    noiseBuf = makeNoise(3);
+
+    // ごうっという低い音
+    const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 320; lp.Q.value = 0.3;
+    roarGain = ac.createGain(); roarGain.gain.value = 0.55;
+    src.connect(lp); lp.connect(roarGain); roarGain.connect(master);
+    // さーっという高い音を少し
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1700; bp.Q.value = 0.4;
+    const hiss = ac.createGain(); hiss.gain.value = 0.035;
+    src.connect(bp); bp.connect(hiss); hiss.connect(master);
+    src.start();
+    return true;
+  }
+  function crackle(big) {
+    if (!ac || !soundOn || ac.state !== 'running') return;
+    const now = ac.currentTime;
+    const dur = big ? 0.05 + Math.random() * 0.07 : 0.004 + Math.random() * 0.02;
+    const src = ac.createBufferSource(); src.buffer = noiseBuf;
+    const f = ac.createBiquadFilter(); f.type = 'bandpass';
+    f.frequency.value = big ? 500 + Math.random() * 1100 : 1400 + Math.random() * 4600;
+    f.Q.value = big ? 1.2 : 0.8 + Math.random() * 2.5;
+    const g = ac.createGain();
+    // 小さい音がほとんどで、たまに大きい
+    const amp = big ? 0.55 + Math.random() * 0.4 : 0.03 + Math.pow(Math.random(), 3.2) * 0.5;
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(amp, now + 0.0008);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    src.connect(f); f.connect(g);
+    if (ac.createStereoPanner) {
+      const pn = ac.createStereoPanner(); pn.pan.value = (Math.random() - 0.5) * 0.9;
+      g.connect(pn); pn.connect(master);
+    } else g.connect(master);
+    src.start(now, Math.random() * 2.5, dur + 0.02);
+  }
+  function setSound(on) {
+    if (on && !ac) { if (!startSound()) return; }
+    if (!ac) return;
+    soundOn = on;
+    const now = ac.currentTime;
+    master.gain.cancelScheduledValues(now);
+    master.gain.setTargetAtTime(on ? 0.8 : 0, now, on ? 0.6 : 0.15);
+    if (on && ac.state !== 'running') ac.resume();
+    hint.textContent = on ? 'タップで音を止める' : 'タップで音が出ます';
+    hint.classList.remove('off');
+    clearTimeout(setSound.tm);
+    setSound.tm = setTimeout(() => hint.classList.add('off'), 2600);
+  }
+  window.addEventListener('pointerdown', () => setSound(!soundOn));
+  window.addEventListener('keydown', (e) => { if (e.code === 'Space' || e.code === 'Enter') setSound(!soundOn); });
+  document.addEventListener('visibilitychange', () => {
+    if (!ac) return;
+    if (document.hidden) ac.suspend(); else if (soundOn) ac.resume();
+  });
+
+  // ---------- はぜる間合い（音と火の粉と炎を同じ合図で動かす）
+  let nextCrackle = 0.3, nextRoar = 0, pop = 0;
+  function schedule(t, dt) {
+    while (t >= nextCrackle) {
+      const big = Math.random() < 0.035;
+      crackle(big);
+      if (big) { pop = 1; const n = 7 + Math.floor(Math.random() * 12); for (let i = 0; i < n; i++) addSpark(true); }
+      else if (Math.random() < 0.16) addSpark(false);
+      // ぱちぱちが続く時と、静かな時がある
+      const busy = 0.5 + 0.5 * Math.sin(t * 0.21) * Math.sin(t * 0.067 + 1.3);
+      const mean = 0.05 + 0.34 * (1 - busy);
+      nextCrackle += -Math.log(1 - Math.random()) * mean + 0.006;
+    }
+    if (ac && soundOn && t >= nextRoar) {
+      roarGain.gain.setTargetAtTime(0.42 + Math.random() * 0.33, ac.currentTime, 0.35);
+      nextRoar = t + 0.4 + Math.random() * 0.9;
+    }
+    pop *= Math.exp(-dt * 5.5);
+  }
+
+  // ---------- 毎フレーム
+  let last = performance.now(), t = Math.random() * 100;
+  nextCrackle = t + 0.3;
+  let slowSum = 0, slowN = 0;
+  function advance(dt) {
+    t += dt;
+    schedule(t, dt);
+    if (mode === 2) simStep(Math.min(dt, 1 / 30), t, pop);
+  }
+  function paint(dt) {
+    if (mode === 2) drawSim(t, pop); else if (mode === 1) drawV1(t, pop);
+    stepSparks(dt, t);
+  }
+  function frame(nowMs) {
+    requestAnimationFrame(frame);
+    const raw = (nowMs - last) / 1000; last = nowMs;
+    if (!(raw > 0)) return;
+    let dt = raw;
+    if (dt > 0.1) { dt = 0.1; nextCrackle = Math.max(nextCrackle, t); }  // 別のタブから戻った時に、たまった分を一気に鳴らさない
+    advance(dt);
+    paint(dt);
+    // 1秒40コマを下回る機種では、マス目を粗くして軽くする
+    if (mode === 2 && raw < 0.1 && tier < TIERS.length - 1) {
+      slowSum += raw; slowN++;
+      if (slowN >= 120) {
+        if (slowSum / slowN > 1 / 40) { tier++; build(); }
+        slowSum = 0; slowN = 0;
+      }
+    }
+  }
+  setTimeout(() => hint.classList.add('off'), 6000);
+  requestAnimationFrame(frame);
+
+  // 確かめる用（火を手で進める・中の数字を読む）
+  window.__takibi = {
+    P,
+    info: () => ({ mode, tier, N, M, ITER, W, H, enc }),
+    step(n, dt) { dt = dt || 1 / 60; for (let i = 0; i < n; i++) advance(dt); paint(dt); },
+    stats() {
+      if (mode !== 2) return null;
+      const rd = (x) => { gl.bindFramebuffer(gl.FRAMEBUFFER, x.fb); const a = new Float32Array(x.w * x.h * 4); gl.readPixels(0, 0, x.w, x.h, gl.RGBA, gl.FLOAT, a); return a; };
+      const f = rd(field.r), mx = [0, 0, 0, 0], sm = [0, 0, 0, 0];
+      let top = 0, minO = 1;
+      for (let i = 0, n = M * M; i < n; i++) {
+        for (let c = 0; c < 4; c++) { const v = f[i * 4 + c]; if (v > mx[c]) mx[c] = v; sm[c] += v; }
+        if (f[i * 4 + 3] < minO) minO = f[i * 4 + 3];
+        if (f[i * 4 + 2] * f[i * 4] * f[i * 4] > 0.02) top = Math.max(top, Math.floor(i / M));
+      }
+      const v = rd(vel.r); let vmax = 0;
+      for (let i = 0, n = N * N; i < n; i++) { const s = Math.hypot(v[i * 4], v[i * 4 + 1]); if (s > vmax) vmax = s; }
+      return { maxT: mx[0], maxY: mx[1], maxS: mx[2], minO, meanT: sm[0] / (M * M), flameTopY: -0.16 + 1.6 * top / M, vmax, glErr: gl.getError() };
+    }
+  };
+})();
+</script>
+</body>
+</html>
